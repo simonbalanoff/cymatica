@@ -2,9 +2,11 @@ pub mod audio;
 pub mod grid;
 pub mod instrument;
 pub mod inverse;
+pub mod music;
 pub mod output;
 pub mod particles;
 pub mod plate;
+pub mod sand;
 pub mod soundscape;
 
 use std::fmt::{Display, Formatter};

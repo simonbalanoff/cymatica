@@ -1,7 +1,5 @@
 #[path = "live/audio_device.rs"]
 mod audio_device;
-#[path = "live/worker.rs"]
-mod worker;
 #[path = "live/workspace.rs"]
 mod workspace;
 
@@ -46,7 +44,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Cymatica · Draw sound. Hear geometry.",
+        "Cymatica · Worlds from sand",
         options,
         Box::new(move |creation| Ok(Box::new(workspace::Workspace::new(creation, smoke)))),
     )

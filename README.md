@@ -1,26 +1,30 @@
 # Cymatica
 
-**Draw sound. Hear geometry.**
+**Worlds from sand.**
 
-Cymatica explores composition through the inverse physics of vibrating plates. It includes a dependency-free Rust research engine and an optional native drawing and soundscape demo using egui/wgpu and CPAL. Particle physics runs on CPU; the window uses GPU rendering.
+Cymatica is a visual sound instrument. Tune circular sand plates, overlay their luminous patterns, and build a layered ambient world. The native app uses egui/wgpu and CPAL; the repository also includes an independent, dependency-free Rust plate-physics research engine.
 
-The foundation computes damped Kirchhoff–Love plate responses to point forces, searches for a single excitation frequency approximating an imported density, evolves independent stochastic grains, and exports the excitation as audio. Grain transport is an **uncalibrated diffusion approximation**, not a contact-mechanics sand simulation.
-
-## Draw and listen live
+## Shape a world
 
 ```sh
 cargo run --offline --release --features live --bin cymatica-live
 ```
 
-Draw on the left and press **Listen**. The app searches the reference plate's physical responses while you edit and plays the best matching actuator tone. **Ring** and **Lattice** provide starting shapes. Use **Erase** or right-drag to remove marks; **Clear** silences an empty target. The right canvas switches between moving grains and predicted equilibrium, with separate residuals and a uniform baseline.
+The app opens with three populated plates in a gold, teal, and violet composition. Select a plate and drag its **Frequency** dial to reshape the pattern. Its **Sand** dial controls grain count and voice level across the entire 0–100% range; zero removes all grains and silences that voice. There is no pouring interaction.
 
-To compose, **Capture** a drawing, edit it, and capture another. **Play loop** sequences up to eight stored geometries; the duration slider sets each clip's length. **Pause sound** pauses the sample-clock sequence. **Stop loop** returns to the current drawing's tone. Click a clip thumbnail to edit it. **Space · artistic delay** adds optional stereo ambience, separately from the physical tone.
+Each plate has a sweeping playhead. Dense sand regions create accents, radial distribution shapes the notes, and different cycle lengths weave the plates into interlocking phrases. **Rotation** shifts the pattern against its playhead, changing the timing and melody. Frequency establishes the plate's pattern and pitch register, rather than sustaining one tone.
 
-**Export WAV** saves the current audition or, while loop mode is selected, one complete sequence to a new `output/soundscape-…/` directory with target images and a JSON manifest. Drawings and the clip strip are otherwise kept in memory only. There is no project reload yet.
+Choose **Floating**, **Warm**, or **Dark** to give every plate a shared musical palette. **Pace** controls the speed. **Evolution** slowly changes harmony, motif variations, registers, layer swells, and plate rotation. Set Evolution to zero to hold the current musical landscape while the playheads keep moving. Recurring eight-step motifs provide continuity as the composition evolves.
 
-The live feature requires Rust **1.95+** and downloads its optional UI/audio dependencies on the first build. They are already cached in this development environment. On a fresh checkout, omit `--offline` for the first build. macOS 14.2+ is required by the selected CPAL backend. Linux additionally needs the platform's ALSA and window-system development libraries. Native runtime verification has been performed on this Mac; other desktop platforms have not been run locally.
+Choose a **Pigment**, adjust **Glow**, and use **Stereo** to place each voice. Drag dials up/right to increase, hold Shift for fine control, scroll over a dial, or double-click to center it. Press **Listen** to hear the composition. **Pause sound** or the spacebar pauses musical time and mutes playback; the sand continues settling. Before opening audio, the playheads preview silently. Playback begins at that preview position.
 
-The inverse model still searches one fixed-force tone at a time. Some drawings will sound identical because they share the same nearest achievable response. Loops use 350 ms equal-power tone crossfades; the canvas previews each steady response. Transient plate behavior during crossfades is not simulated. Stereo delay is an artistic effect, and arbitrary drawing reproduction is not guaranteed.
+Up to six plates overlay on one circular field and play simultaneously. Select a plate card to edit it. **M** mutes its audio, **S** solos its audio, and **Hide / Show** controls its visual contribution independently. **+ Add plate** adds a populated layer. **Bloom**, **Tidal**, and **Ember** replace the composition with different starting scenes. **Resettle sand** redistributes the selected plate without changing its amount.
+
+**Immersive** hides the editing panels to focus on the composition; Escape brings them back. **Save artwork** exports the visible plates as a standalone SVG. **Export audio** in the control panel renders 5–120 seconds of the current audible mix to stereo WAV. Both save unique files in `output/`.
+
+Audio export starts at the current musical position and continues the generative song, including future notes, harmony changes, slow rotation, swells, and echo. It captures the current sand patterns and settings; it does not record future edits or simulate future grain movement. Oscillator phases and echo start fresh, so export is a new performance from that position rather than a recording of the live output. Compositions remain in memory for this session; project save/reload is not implemented. Particle motion and synthesis are artistic models, rather than calibrated sand mechanics or plate acoustics.
+
+The live feature requires Rust **1.95+**. Its optional UI/audio dependencies are cached in this development environment. On a fresh checkout, omit `--offline` for the first build. macOS 14.2+ is required by the selected CPAL backend. Linux additionally needs ALSA and window-system development libraries.
 
 ## Run an offline experiment
 
@@ -67,4 +71,4 @@ The score is squared Hellinger distance between normalized densities, from 0 (eq
 - [Incremental roadmap and acceptance gates](docs/roadmap.md)
 - [Validation and benchmark procedure](docs/validation.md)
 
-The next scientific milestone strengthens convergence and inverse evaluation. The first drawing workspace is implemented; broader inverse control, calibrated grains, and transient composition remain future work. Source code intentionally contains no comments; mathematical explanations and engineering decisions live in these documents.
+The live sand instrument is independent of the offline inverse solver. Future work includes saving worlds, richer sound design, and calibrated grains. Source code intentionally contains no comments; mathematical explanations and engineering decisions live in these documents.
