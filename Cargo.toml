@@ -1,0 +1,43 @@
+[package]
+name = "cymatica"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "A reproducible modal plate and inverse excitation research engine"
+publish = false
+default-run = "cymatica"
+
+[features]
+default = []
+live = ["dep:eframe", "dep:cpal"]
+
+[dependencies]
+eframe = { version = "0.38", optional = true, default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
+cpal = { version = "0.18", optional = true }
+
+[lib]
+name = "cymatica"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cymatica"
+path = "src/main.rs"
+
+[[bin]]
+name = "cymatica-live"
+path = "src/bin/live.rs"
+required-features = ["live"]
+
+[[bench]]
+name = "reference"
+harness = false
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"

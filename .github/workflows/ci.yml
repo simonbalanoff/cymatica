@@ -1,0 +1,36 @@
+name: Reference engine
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: cargo fmt --check
+      - run: cargo fetch --locked
+      - run: cargo clippy --offline --all-targets -- -D warnings
+      - run: cargo test --offline
+      - run: cargo run --offline --release -- demo output/ci
+      - run: python scripts/validate_artifacts.py output/ci
+
+  live-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --locked --features live --all-targets -- -D warnings
+      - run: cargo test --locked --features live
