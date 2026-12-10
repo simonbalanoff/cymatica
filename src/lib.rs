@@ -8,6 +8,7 @@ pub mod plate;
 pub mod soundscape;
 
 use std::fmt::{Display, Formatter};
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Error(pub String);
 
