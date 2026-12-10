@@ -3,7 +3,10 @@ name = "cymatica"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "A reproducible modal plate and inverse excitation research engine"
+description = "A visual instrument for layered, generative soundscapes"
+license = "MIT"
+repository = "https://github.com/simonbalanoff/cymatica"
+readme = "README.md"
 publish = false
 default-run = "cymatica"
 

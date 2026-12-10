@@ -1,6 +1,6 @@
-# Reference model
+# Reference physics model
 
-This document defines the implemented mathematics. SI units are used internally; positions passed to `Mode::shape`, `Source`, and `Particles` are normalized to the rectangular domain. Arrays use row-major order with cell centers at `((x+1/2)/Nx, (y+1/2)/Ny)`. SVG and PGM rows increase downward; no handedness-sensitive dynamics are implemented.
+This document describes the offline CLI and library. The desktop instrument uses a separate artistic particle model; see [architecture.md](architecture.md). SI units are used internally; positions passed to `Mode::shape`, `Source`, and `Particles` are normalized to the rectangular domain. Arrays use row-major order with cell centers at `((x+1/2)/Nx, (y+1/2)/Ny)`. SVG and PGM rows increase downward; no handedness-sensitive dynamics are implemented.
 
 ## Linear plate mechanics
 
@@ -40,7 +40,7 @@ Small deflection, thinness, linear elasticity, constant isotropic properties, vi
 
 ## Reduced particle transport
 
-For the initial dilute-grain approximation we choose
+The dilute-grain approximation uses
 
 ```text
 K(x) = K_floor + tau velocity_rms²(x)         [m²/s]
@@ -73,7 +73,7 @@ H²(t,p) = 1/2 sum_i (sqrt(t_i) - sqrt(p_i))²
 
 This bounded symmetric density loss penalizes missing target mass and spurious predicted mass. It compares distributions at the declared grid resolution, not absolute sand mass, plate displacement, or an experimental success probability. All-black targets are invalid. There is no threshold converting residual into a scientifically certified “achievable” flag.
 
-The current solver enumerates a finite frequency set: 197 evenly spaced points from 40 to 2,000 Hz, plus all retained eigenfrequencies within those bounds, sorted and deduplicated. It returns the exact minimum over this set, with ties broken by lower frequency. Source force, phase, position, plate properties, and diffusion remain fixed. This is a genuine forward-model-constrained inverse search with a small parameter space; it is not a continuous global optimum or a solver for transient arbitrary-shape assembly. The complete ranking and uniform-density baseline make failure inspectable.
+The current solver enumerates a finite frequency set: 197 evenly spaced points from 40 to 2,000 Hz, plus all retained eigenfrequencies within those bounds, sorted and deduplicated. It returns the exact minimum over this set, with ties broken by lower frequency. Source force, phase, position, plate properties, and diffusion remain fixed. This searches a finite set of steady responses. It does not solve continuous frequency optimization or transient shape control. The complete ranking and uniform-density baseline make failure inspectable.
 
 ## Audio interpretation
 

@@ -1,68 +1,72 @@
-# Architecture and technology decisions
+# Architecture
 
-Status: the CPU Rust library, CLI, exports, tests, benchmark harness, and first native drawing/soundscape demo are implemented. The optional live feature integrates egui/eframe, wgpu window rendering, and CPAL. Physics and particle stepping remain on CPU. See [the live demo design](live-demo.md) for implemented concurrency and audio behavior; the broader runtime below remains a direction for development.
+Cymatica has two parts: the desktop instrument and a separate reference physics library and CLI. The app uses a synthetic circular sand model for making music. The reference engine uses a rectangular plate model for numerical experiments.
 
-## Technology comparison
+Both share one Rust crate. UI and device dependencies are optional behind the `live` feature. Neither the musical engine nor the reference physics code depends on a window or audio device.
 
-| Approach | Strengths for this project | Costs and limits | Decision |
-| --- | --- | --- | --- |
-| Rust, wgpu, egui/eframe, CPAL | Native control of memory and callbacks; portable graphics/compute; one language for models and application | GPU synchronization and audio still require careful engineering; UI needs substantial custom drawing; dependency growth | Selected direction, begin with dependency-free Rust core |
-| C++ with Qt and Metal/Vulkan or JUCE | Mature DSP ecosystem, direct platform APIs, established desktop UI | More memory/lifetime hazards, build and packaging complexity; framework licensing/distribution choices | Viable alternative if plugin hosting or mature DAW integration becomes central |
-| Swift, SwiftUI, Metal, CoreAudio | Strong macOS integration and direct Apple GPU access | Apple-specific shell and GPU implementation; cross-platform work would be substantial | Prefer portable core and graphics abstraction |
-| TypeScript, WebGPU, Web Audio, Rust/Wasm | Easy distribution and fast UI iteration; capable drawing and compute | Browser scheduling and device constraints; worker/worklet boundaries; less predictable low-latency integration | Possible later viewer, not initial reference or desktop audio architecture |
-| Python with NumPy/SciPy/FEniCS | Excellent offline numerical work and independent cross-checks | Runtime, packaging and real-time constraints; would obscure low-level algorithms if used for all work | Use selectively for external validation and analysis |
-
-[wgpu](https://wgpu.rs/) provides native Metal, Vulkan, and DirectX backends with WGSL shader portability. [egui](https://github.com/emilk/egui) provides a portable immediate-mode shell that can host a custom canvas. [CPAL](https://github.com/RustAudio/cpal) exposes device streams including CoreAudio on macOS, WASAPI on Windows, and Linux backends. Recheck versions, minimum operating systems, licenses, and build dependencies when integrating; none is required to run this foundation.
-
-Rust was chosen for explicit memory ownership, predictable native execution, portable numerical code, and manageable audio/render boundaries. Performance superiority over C++ or other stacks has not been measured. The initial core deliberately has no BLAS, FFT, optimizer, or physics dependencies: analytical modes, phasors, search, diffusion, and synthesis are short enough to implement and verify directly. Later use established sparse eigensolvers and FFT implementations where their correctness and maintenance value outweigh writing replacements.
-
-## Current boundaries
-
-| Module | Responsibility |
-| --- | --- |
-| `plate` | Validated SI plate parameters, modes, sources, damped complex response |
-| `grid` | Sampled nonnegative fields, cached modal basis, diffusion and equilibrium prediction |
-| `inverse` | Frequency candidates, density loss, deterministic ranking and baseline |
-| `particles` | Seeded stochastic trajectories, step constraint, density histogram |
-| `audio` | Block-continuous oscillator and streaming PCM WAV writer |
-| `output` | Density image import/export and static comparison artifact |
-| binary | Fixed reference experiment orchestration and metadata |
-
-Modules share only ordinary numerical data. There is no global engine singleton, UI state inside physics, or device dependency in the solver. A single crate is adequate until separate dependency or deployment boundaries justify a workspace.
-
-The modal basis is mode-major `f64` storage. Field evaluation accumulates contiguous slices rather than recomputing trigonometric functions per candidate. At `64 × 64` cells and 64 modes the basis occupies 2 MiB. A 128 MiB cache cap prevents accidental oversized allocations. Candidate field evaluations allocate scratch vectors today; that is acceptable off the audio thread and is a measured optimization opportunity. No claims of allocation-free simulation or GPU acceleration are made.
-
-## Numerical strategy
-
-Analytical rectangular modes provide an exact spectral reference under explicit supports. A full biharmonic finite-difference solver would introduce stencil, boundary, time-step, and eigenvalue errors simultaneously. A contact-based granular simulator would add friction and collision calibration before the inverse task can be evaluated. Those are useful later references, not prerequisites for this first executable.
-
-Retain the analytical basis as a permanent regression fixture. For general geometries compare finite elements, a boundary-aware finite-difference eigenproblem, and Rayleigh–Ritz bases. Use offline sparse eigensolutions cached by geometry/material/support configuration; a modal reduced-order runtime then remains viable. A membrane approximation must be labeled as a separate instrument. Free plate boundaries require proper moment and shear conditions and rigid-body modes, not swapped sine/cosine formulas.
-
-The first inverse strategy is exhaustive bounded frequency enumeration. It is deterministic and globally verifiable over the declared candidate set. Next add continuous local refinement from several candidates, with evaluations on held-out frequency and grid targets. For several actuator coefficients use analytic derivatives or automatic differentiation of the reduced surrogate, constrained by force, power, bandwidth and regularization. Compare multiscale Hellinger, distance-field, and transport losses on deliberately impossible targets. For transient control, use finite-horizon sequences, common random numbers for optimization, and unseen seeds for evaluation. Neural prediction is an optional accelerator after validated data exists.
-
-## Planned runtime and ownership
+## Desktop instrument
 
 ```mermaid
 flowchart LR
-    U[Drawing and controls] --> C[Versioned commands]
-    C --> W[Simulation and inverse worker]
-    W --> S[Latest completed snapshot]
-    S --> R[GPU canvas and diagnostics]
-    W --> P[Bounded excitation schedule]
-    P --> A[Audio callback and sample clock]
-    A --> O[Audio device]
-    A --> T[Timing telemetry]
-    T --> R
+    UI[Controls and grains] --> P[Voice parameters and angular profiles]
+    P --> A[Audio callback]
+    A --> D[Output device]
+    A --> F[Musical time and active notes]
+    F --> UI
+    UI --> W[World files and exports]
 ```
 
-The audio sample clock will be authoritative for playback. A preallocated bounded single-producer/single-consumer path carries excitation schedules to the callback; it must never wait on optimization or rendering. The callback synthesizes from approved immutable parameters and publishes minimal counters. Recording/export and spectrum analysis run elsewhere. Overrun, underrun, stale-snapshot, and dropped-work counters must be visible during development and reproducible in tests.
+The UI owns the plates and updates their grains on the CPU. It converts each pattern into 32 angular sectors containing density and mean radius. Frequency changes the field that moves the grains; rotation changes how the musical playhead reads the resulting pattern.
 
-The worker will own simulation state, process fixed simulation steps, and cancel stale inverse requests by generation ID. UI changes update a target version; results from older versions are discarded. The GPU may keep large particle buffers resident and expose only completed render snapshots or small diagnostics. It does not belong in the audio deadline path.
+The audio callback owns musical time, note scheduling, oscillators, envelopes, and echo. A fixed-size program carries each plate's parameters, angular profile, voice type, and the shared musical settings. Atomic fields and a version counter let the callback read one complete program without waiting for the UI. An overlapping update leaves the previous program in use for that block.
 
-Implement a CPU `f64` oracle before WGSL `f32` kernels. Compare fields and statistical trajectories, not bit-identical random paths across devices. Profile transfer and synchronization cost at representative scales before moving work. Small modal responses and audio synthesis can remain on CPU even when grains render or step on GPU.
+The callback publishes musical time and active-note feedback through a separate versioned set of atomics. The UI uses that feedback for the playheads, ripples, and activity meters. Normal playback uses preallocated buffers and does not allocate, lock, or access files in the callback.
 
-## Creative workspace direction
+The UI caps a grain update at 50 ms to avoid large visual jumps. Music follows the audio sample clock, so a slow frame does not change the song's pace. Before audio starts, the UI provides a silent playhead preview.
 
-Use one dominant plate canvas with drawing and exploration modes, a restrained material/actuator inspector, target/result comparison, spectrum, and a collapsible timeline. Scientific model labels and match residuals stay accessible. Target density and simulated grains must be visually distinguishable. A composition clip should store target, instrument configuration, solved excitation, solver provenance, and validity of cached results. Physical excitation and optional musical processing must use separate signals and exports.
+### Musical structure
 
-Do not populate controls with inactive placeholder behavior. The CLI's SVG is a research comparison; the optional native live workspace provides drawing, live audition, steady grain previews, and a basic captured-geometry loop. It does not implement the full composition architecture.
+The playheads loop over 16, 24, 32, 20, 28, and 40 beats. Sector density controls accents and rests; radius contributes to the melodic phrase. Notes are quantized to the shared mood's scale.
+
+Evolution advances a second clock. It controls harmony and motif changes, slow rotation, layer swells, and the arrangement. The arrangement has a 144-beat cycle measured on that clock, with six-beat transitions between sections. Holding evolution stops this clock while ordinary musical time continues.
+
+Each voice has eight note slots. Drone, pad, bell, and pluck differ in register, partials, envelopes, and minimum note spacing. Active notes keep their original voice when a selector changes. Solo bypasses a plate's arrangement rest so it can be auditioned.
+
+### Files
+
+World files use a versioned binary format with bounded strings and counts. A load validates the complete file before changing the app. The snapshot includes grain positions and random state, plate settings, and musical time. Notes and delay buffers are rebuilt when playback resumes.
+
+Audio export runs on a background thread with the same synthesizer. It starts at the saved musical position using a fixed copy of the angular profiles. The generator continues its musical changes, but no future grain motion or UI edits enter the render. SVG export writes the visible grain positions and glow.
+
+## Code map
+
+| File or module | Responsibility |
+| --- | --- |
+| `src/bin/live.rs` | Native entry point, window options, diagnostic modes |
+| `src/bin/live/workspace.rs` | App state, controls, drawing, world browser, exports |
+| `src/bin/live/skin.rs` | Theme and custom widgets |
+| `src/bin/live/audio_device.rs` | CPAL stream and atomic program/feedback transfer |
+| `src/bin/live/workspace_tests.rs` | UI layout and interaction tests |
+| `src/music.rs` | Scales, motifs, playheads, voices, and arrangement |
+| `src/sand.rs` | Circular particles, note synthesis, and WAV rendering |
+| `src/world.rs` | World validation and serialization |
+
+Window rendering uses wgpu through eframe. Particle stepping and synthesis run on the CPU.
+
+## Reference engine
+
+| Module | Responsibility |
+| --- | --- |
+| `plate` | Plate parameters, analytical modes, point sources, complex response |
+| `grid` | Sampled fields, modal cache, diffusion, equilibrium density |
+| `inverse` | Frequency candidates, density loss, ranked results |
+| `particles` | Seeded stochastic trajectories and density histograms |
+| `audio` | Excitation oscillator and mono WAV writer |
+| `output` | PGM images and SVG comparison |
+| `main` | CLI commands and experiment metadata |
+
+`instrument` and `soundscape` retain the earlier density-drawing, cached-search, and tone-sequence experiments. They have library tests but are not used by the current desktop workspace.
+
+The reference engine stores the modal basis in mode-major `f64` arrays. A 64 × 64 grid with 64 modes uses 2 MiB for that cache; the library limits cache allocations to 128 MiB. Frequency search is a finite enumeration, so its result is the minimum over the candidates it actually evaluates.
+
+See [the model](model.md) for equations and [validation](validation.md) for what the tests cover.
