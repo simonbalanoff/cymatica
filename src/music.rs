@@ -29,6 +29,84 @@ impl Mood {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Instrument {
+    Drone,
+    #[default]
+    Pad,
+    Bell,
+    Pluck,
+}
+
+impl Instrument {
+    pub const ALL: [Self; 4] = [Self::Drone, Self::Pad, Self::Bell, Self::Pluck];
+    pub fn from_index(index: u64) -> Self {
+        match index {
+            0 => Self::Drone,
+            2 => Self::Bell,
+            3 => Self::Pluck,
+            _ => Self::Pad,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Drone => "Deep drone",
+            Self::Pad => "Soft pad",
+            Self::Bell => "Glass bell",
+            Self::Pluck => "Pluck",
+        }
+    }
+}
+
+pub fn section(position: Transport) -> &'static str {
+    match position.evolved.rem_euclid(144.0) {
+        t if t < 24.0 => "Opening",
+        t if t < 56.0 => "Gathering",
+        t if t < 96.0 => "Bloom",
+        t if t < 120.0 => "Retreat",
+        _ => "Stillness",
+    }
+}
+
+pub fn arrangement(position: Transport, layer: usize) -> f64 {
+    let t = position.evolved.rem_euclid(144.0);
+    let starts = [0.0, 24.0, 56.0, 96.0, 120.0];
+    let gains = [
+        [0.85, 0.65, 0.0, 0.0, 0.0, 0.0],
+        [1.0, 0.85, 0.6, 0.3, 0.0, 0.15],
+        [1.0, 0.85, 0.8, 0.7, 0.6, 0.5],
+        [0.8, 0.55, 0.2, 0.0, 0.15, 0.0],
+        [0.65, 0.12, 0.0, 0.0, 0.0, 0.0],
+    ];
+    let index = starts.iter().rposition(|&start| t >= start).unwrap_or(0);
+    let u = ((t - starts[index]) / 6.0).clamp(0.0, 1.0);
+    let blend = u * u * (3.0 - 2.0 * u);
+    let previous = gains[(index + 4) % 5][layer % 6];
+    previous + (gains[index][layer % 6] - previous) * blend
+}
+
+pub fn note_spacing(instrument: Instrument) -> f64 {
+    match instrument {
+        Instrument::Drone => 4.0,
+        Instrument::Pad => 2.0,
+        Instrument::Bell => 1.0,
+        Instrument::Pluck => 0.5,
+    }
+}
+
+pub fn instrument_event(mut event: NoteEvent, instrument: Instrument) -> NoteEvent {
+    let (transpose, length, strength) = match instrument {
+        Instrument::Drone => (-12, 3.8, 0.8),
+        Instrument::Pad => (0, 2.0, 0.8),
+        Instrument::Bell => (12, 0.85, 0.9),
+        Instrument::Pluck => (0, 0.3, 1.0),
+    };
+    event.midi = (event.midi + transpose).clamp(26, 98);
+    event.seconds *= length;
+    event.strength *= strength;
+    event
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub mood: Mood,

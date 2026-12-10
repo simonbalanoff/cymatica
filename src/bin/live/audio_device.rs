@@ -1,6 +1,6 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cymatica::music::{Mood, Pattern, SECTORS, Settings, Transport};
-use cymatica::sand::{MAX_LAYERS, Program, Synth, Voice};
+use cymatica::music::{Instrument, Mood, Pattern, SECTORS, Settings, Transport};
+use cymatica::sand::{MAX_LAYERS, NOTES_PER_LAYER, Program, Pulse, Synth, Voice};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -10,6 +10,9 @@ pub struct Controls {
     patterns: [[[AtomicU64; 2]; SECTORS]; MAX_LAYERS],
     rotations: [AtomicU64; MAX_LAYERS],
     settings: [AtomicU64; 3],
+    instruments: [AtomicU64; MAX_LAYERS],
+    solo: AtomicU64,
+    pulses: [[[AtomicU64; 6]; NOTES_PER_LAYER]; MAX_LAYERS],
     position_version: AtomicU64,
     position: [AtomicU64; 2],
     pub playing: AtomicBool,
@@ -35,6 +38,11 @@ impl Controls {
                 AtomicU64::new(64.0_f64.to_bits()),
                 AtomicU64::new(0.55_f64.to_bits()),
             ],
+            instruments: std::array::from_fn(|_| AtomicU64::new(Instrument::Pad as u64)),
+            solo: AtomicU64::new(u64::MAX),
+            pulses: std::array::from_fn(|_| {
+                std::array::from_fn(|_| std::array::from_fn(|_| AtomicU64::new(0)))
+            }),
             position_version: AtomicU64::new(0),
             position: std::array::from_fn(|_| AtomicU64::new(0)),
             playing: AtomicBool::new(false),
@@ -67,6 +75,13 @@ impl Controls {
                 self.patterns[i][j][1].store(pattern.radius[j].to_bits(), Ordering::SeqCst);
             }
         }
+        for (field, instrument) in self.instruments.iter().zip(program.instruments) {
+            field.store(instrument as u64, Ordering::SeqCst);
+        }
+        self.solo.store(
+            program.solo.map_or(u64::MAX, |i| i as u64),
+            Ordering::SeqCst,
+        );
         self.settings[0].store(program.settings.mood as u64, Ordering::SeqCst);
         self.settings[1].store(program.settings.pace.to_bits(), Ordering::SeqCst);
         self.settings[2].store(program.settings.evolution.to_bits(), Ordering::SeqCst);
@@ -74,7 +89,7 @@ impl Controls {
     }
 
     pub fn prepare_transport(&self, position: Transport) {
-        self.publish_transport(position);
+        self.publish_feedback(position, [[Pulse::default(); NOTES_PER_LAYER]; MAX_LAYERS]);
     }
 
     pub fn transport(&self) -> Option<Transport> {
@@ -89,10 +104,56 @@ impl Controls {
         (self.position_version.load(Ordering::SeqCst) == version).then_some(position)
     }
 
-    fn publish_transport(&self, position: Transport) {
+    pub fn feedback(&self) -> Option<(Transport, [[Pulse; NOTES_PER_LAYER]; MAX_LAYERS])> {
+        let version = self.position_version.load(Ordering::SeqCst);
+        if version % 2 == 1 {
+            return None;
+        }
+        let position = Transport {
+            beat: f64::from_bits(self.position[0].load(Ordering::SeqCst)),
+            evolved: f64::from_bits(self.position[1].load(Ordering::SeqCst)),
+        };
+        let pulses = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let fields = self.pulses[i][j]
+                    .each_ref()
+                    .map(|v| v.load(Ordering::SeqCst));
+                Pulse {
+                    frequency: f64::from_bits(fields[0]),
+                    age: f64::from_bits(fields[1]),
+                    duration: f64::from_bits(fields[2]),
+                    turn: f64::from_bits(fields[3]),
+                    strength: f64::from_bits(fields[4]),
+                    instrument: Instrument::from_index(fields[5]),
+                }
+            })
+        });
+        (self.position_version.load(Ordering::SeqCst) == version).then_some((position, pulses))
+    }
+
+    fn publish_feedback(
+        &self,
+        position: Transport,
+        pulses: [[Pulse; NOTES_PER_LAYER]; MAX_LAYERS],
+    ) {
         self.position_version.fetch_add(1, Ordering::SeqCst);
         self.position[0].store(position.beat.to_bits(), Ordering::SeqCst);
         self.position[1].store(position.evolved.to_bits(), Ordering::SeqCst);
+        for (fields, layer) in self.pulses.iter().zip(pulses) {
+            for (fields, pulse) in fields.iter().zip(layer) {
+                let values = [
+                    pulse.frequency.to_bits(),
+                    pulse.age.to_bits(),
+                    pulse.duration.to_bits(),
+                    pulse.turn.to_bits(),
+                    pulse.strength.to_bits(),
+                    pulse.instrument as u64,
+                ];
+                for (field, value) in fields.iter().zip(values) {
+                    field.store(value, Ordering::SeqCst);
+                }
+            }
+        }
         self.position_version.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -102,6 +163,13 @@ impl Controls {
             return None;
         }
         let program = Program {
+            instruments: std::array::from_fn(|i| {
+                Instrument::from_index(self.instruments[i].load(Ordering::SeqCst))
+            }),
+            solo: match self.solo.load(Ordering::SeqCst) {
+                u64::MAX => None,
+                i => Some(i as usize),
+            },
             patterns: std::array::from_fn(|i| Pattern {
                 rotation: f64::from_bits(self.rotations[i].load(Ordering::SeqCst)),
                 density: std::array::from_fn(|j| {
@@ -211,7 +279,7 @@ where
                         *sample = T::from_sample(value);
                     }
                 }
-                controls.publish_transport(synth.transport());
+                controls.publish_feedback(synth.transport(), synth.pulses());
                 controls.frame.store(synth.frame(), Ordering::Relaxed);
                 controls.callbacks.fetch_add(1, Ordering::Relaxed);
             },
@@ -226,6 +294,33 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_feedback_is_coherent_and_cleared_before_a_new_stream() {
+        let controls = Controls::new();
+        let position = Transport {
+            beat: 38.5,
+            evolved: 71.0,
+        };
+        let mut pulses = [[Pulse::default(); NOTES_PER_LAYER]; MAX_LAYERS];
+        pulses[2][1] = Pulse {
+            frequency: 440.0,
+            age: 0.5,
+            duration: 2.0,
+            turn: 0.7,
+            strength: 0.25,
+            instrument: Instrument::Bell,
+        };
+        controls.publish_feedback(position, pulses);
+        assert_eq!(controls.feedback(), Some((position, pulses)));
+        controls.position_version.fetch_add(1, Ordering::SeqCst);
+        assert!(controls.feedback().is_none());
+        controls.position_version.fetch_add(1, Ordering::SeqCst);
+        controls.prepare_transport(Transport::default());
+        let (position, pulses) = controls.feedback().unwrap();
+        assert_eq!(position, Transport::default());
+        assert!(pulses.iter().flatten().all(|p| p.strength == 0.0));
+    }
 
     #[test]
     fn publication_is_coherent_and_detects_no_change() {
@@ -246,11 +341,15 @@ mod tests {
         program.patterns[0].density[3] = 0.8;
         program.patterns[0].radius[3] = 0.4;
         program.patterns[0].rotation = 75.0;
+        program.instruments[0] = Instrument::Bell;
+        program.solo = Some(0);
         controls.publish(program);
         let (version, received) = controls.snapshot(0).unwrap();
         assert_eq!(received.voices, program.voices);
         assert_eq!(received.settings, program.settings);
         assert_eq!(received.patterns, program.patterns);
+        assert_eq!(received.instruments, program.instruments);
+        assert_eq!(received.solo, program.solo);
         assert!(controls.snapshot(version).is_none());
         let position = Transport {
             beat: 37.0,

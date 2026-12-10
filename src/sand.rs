@@ -1,4 +1,4 @@
-use crate::music::{self, Mood, Pattern, SECTORS, Settings, Transport};
+use crate::music::{self, Instrument, Mood, Pattern, SECTORS, Settings, Transport};
 use crate::{Result, require};
 use std::f64::consts::TAU;
 use std::io::{self, Write};
@@ -25,7 +25,53 @@ pub struct Pit {
     seed: u64,
 }
 
+#[derive(Clone)]
+pub struct PitState {
+    pub grains: Vec<[f64; 2]>,
+    pub frequency: f64,
+    pub volume: f64,
+    pub muted: bool,
+    pub motion: f64,
+    pub seed: u64,
+}
+
 impl Pit {
+    pub fn state(&self) -> PitState {
+        PitState {
+            grains: self.grains.clone(),
+            frequency: self.frequency,
+            volume: self.volume,
+            muted: self.muted,
+            motion: self.motion,
+            seed: self.seed,
+        }
+    }
+
+    pub fn restore(state: PitState) -> Result<Self> {
+        require(
+            state.grains.len() <= MAX_GRAINS
+                && state.grains.iter().all(|p| {
+                    p.iter().all(|v| v.is_finite()) && (p[0] - 0.5).hypot(p[1] - 0.5) <= 0.480001
+                })
+                && state.frequency.is_finite()
+                && (40.0..=880.0).contains(&state.frequency)
+                && state.volume.is_finite()
+                && (0.0..=1.0).contains(&state.volume)
+                && state.motion.is_finite()
+                && (0.0..=100.0).contains(&state.motion)
+                && state.seed != 0,
+            "Invalid saved plate",
+        )?;
+        Ok(Self {
+            grains: state.grains,
+            frequency: state.frequency,
+            volume: state.volume,
+            muted: state.muted,
+            motion: state.motion,
+            seed: state.seed,
+        })
+    }
+
     pub fn new(seed: u64) -> Self {
         Self {
             grains: Vec::new(),
@@ -128,11 +174,17 @@ pub struct Program {
     pub voices: [Voice; MAX_LAYERS],
     pub patterns: [Pattern; MAX_LAYERS],
     pub settings: Settings,
+    pub instruments: [Instrument; MAX_LAYERS],
+    pub solo: Option<usize>,
 }
 
 impl Program {
     pub fn validate(&self) -> Result<()> {
         self.settings.validate()?;
+        require(
+            self.solo.is_none_or(|i| i < MAX_LAYERS),
+            "Invalid solo layer",
+        )?;
         for pattern in self.patterns {
             pattern.validate()?;
         }
@@ -165,14 +217,29 @@ struct Note {
     strength: f64,
     pan: f64,
     attack: f64,
+    instrument: Instrument,
+    turn: f64,
+}
+
+pub const NOTES_PER_LAYER: usize = 8;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pulse {
+    pub frequency: f64,
+    pub age: f64,
+    pub duration: f64,
+    pub turn: f64,
+    pub strength: f64,
+    pub instrument: Instrument,
 }
 
 pub struct Synth {
     program: Program,
     current: [Voice; MAX_LAYERS],
-    notes: [[Note; 4]; MAX_LAYERS],
+    notes: [[Note; NOTES_PER_LAYER]; MAX_LAYERS],
     next_note: [usize; MAX_LAYERS],
     last_step: [u64; MAX_LAYERS],
+    last_trigger: [f64; MAX_LAYERS],
     transport: Transport,
     rate: f64,
     frame: u64,
@@ -192,9 +259,10 @@ impl Synth {
         Ok(Self {
             program: Program::default(),
             current: [Voice::default(); MAX_LAYERS],
-            notes: [[Note::default(); 4]; MAX_LAYERS],
+            notes: [[Note::default(); NOTES_PER_LAYER]; MAX_LAYERS],
             next_note: [0; MAX_LAYERS],
             last_step: [u64::MAX; MAX_LAYERS],
+            last_trigger: [-1e9; MAX_LAYERS],
             transport: Transport::default(),
             rate: sample_rate as f64,
             frame: 0,
@@ -216,7 +284,8 @@ impl Synth {
         transport.validate()?;
         self.transport = transport;
         self.last_step = [u64::MAX; MAX_LAYERS];
-        self.notes = [[Note::default(); 4]; MAX_LAYERS];
+        self.last_trigger = [-1e9; MAX_LAYERS];
+        self.notes = [[Note::default(); NOTES_PER_LAYER]; MAX_LAYERS];
         self.delay.fill([0.0; 2]);
         self.gain = 0.0;
         Ok(())
@@ -227,6 +296,28 @@ impl Synth {
     }
     pub fn transport(&self) -> Transport {
         self.transport
+    }
+
+    pub fn pulses(&self) -> [[Pulse; NOTES_PER_LAYER]; MAX_LAYERS] {
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let note = self.notes[i][j];
+                if note.duration <= 0.0 || note.age > note.duration * 3.0 {
+                    return Pulse::default();
+                }
+                let envelope = (1.0 - (-note.age / note.attack).exp())
+                    * (-note.age * 3.2 / note.duration).exp();
+                Pulse {
+                    frequency: note.frequency,
+                    age: note.age,
+                    duration: note.duration,
+                    turn: note.turn,
+                    strength: (envelope * note.strength * self.current[i].level * self.gain / 0.3)
+                        .clamp(0.0, 1.0),
+                    instrument: note.instrument,
+                }
+            })
+        })
     }
 
     pub fn next_frame(&mut self, playing: bool, gain: f64, space: bool) -> [f32; 2] {
@@ -240,11 +331,25 @@ impl Synth {
         self.wet += smoothing * (if space { 0.55 } else { 0.0 } - self.wet);
         let mut signal = [0.0; 2];
         for i in 0..MAX_LAYERS {
+            let layer_gain = match self.program.solo {
+                Some(solo) => {
+                    if solo == i {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                None => music::arrangement(self.transport, i),
+            };
             let step =
                 (self.transport.beat / music::cycle_beats(i) * SECTORS as f64).floor() as u64;
             if playing && step != self.last_step[i] {
                 self.last_step[i] = step;
-                if self.program.voices[i].level > 0.0 {
+                if self.program.voices[i].level > 0.0
+                    && self.transport.beat - self.last_trigger[i] + 1e-7
+                        >= music::note_spacing(self.program.instruments[i])
+                    && layer_gain > 0.001
+                {
                     if let Some(event) = music::event(
                         self.program.patterns[i],
                         self.program.voices[i].frequency,
@@ -252,27 +357,37 @@ impl Synth {
                         self.transport,
                         i,
                         step,
-                    ) {
+                    )
+                    .map(|event| music::instrument_event(event, self.program.instruments[i]))
+                    {
+                        self.last_trigger[i] = self.transport.beat;
                         let slot = self.next_note[i];
                         self.notes[i][slot] = Note {
                             frequency: 440.0 * 2.0_f64.powf((event.midi as f64 - 69.0) / 12.0),
                             duration: event.seconds,
                             strength: event.strength,
                             pan: event.pan_offset,
-                            attack: match self.program.settings.mood {
-                                Mood::Floating => 0.16,
-                                Mood::Warm => 0.035,
-                                Mood::Dark => 0.28,
+                            attack: match self.program.instruments[i] {
+                                Instrument::Drone => 1.2,
+                                Instrument::Pad => 0.65,
+                                Instrument::Bell => 0.008,
+                                Instrument::Pluck => 0.003,
+                            } * if self.program.settings.mood == Mood::Dark {
+                                1.4
+                            } else {
+                                1.0
                             },
+                            instrument: self.program.instruments[i],
+                            turn: music::scan_turn(self.transport, i),
                             ..Note::default()
                         };
-                        self.next_note[i] = (slot + 1) % 4;
+                        self.next_note[i] = (slot + 1) % NOTES_PER_LAYER;
                     }
                 }
             }
             let target = self.program.voices[i];
             let voice = &mut self.current[i];
-            voice.level += smoothing * (target.level - voice.level);
+            voice.level += smoothing * (target.level * layer_gain - voice.level);
             voice.pan += smoothing * (target.pan - voice.pan);
             voice.spread += smoothing * (target.spread - voice.spread);
             voice.motion += smoothing * (target.motion - voice.motion);
@@ -282,15 +397,39 @@ impl Synth {
                 }
                 let envelope = (1.0 - (-note.age / note.attack).exp())
                     * (-note.age * 3.2 / note.duration).exp();
-                let tone = note.phase.sin() * 0.7
-                    + (note.phase * 2.0).sin() * (0.07 + voice.spread * 0.1)
-                    + (note.phase * 3.0).sin() * (0.02 + voice.motion * 0.05);
-                let sample = tone * envelope * note.strength * voice.level / 4.0;
+                let partial = |ratio: f64| {
+                    if note.frequency * ratio < self.rate * 0.45 {
+                        (note.phase * ratio).sin()
+                    } else {
+                        0.0
+                    }
+                };
+                let tone = match note.instrument {
+                    Instrument::Drone => {
+                        partial(1.0) * 0.75 + partial(2.0) * 0.12 + partial(0.5) * 0.08
+                    }
+                    Instrument::Pad => {
+                        partial(1.0) * 0.62
+                            + partial(1.003) * 0.15
+                            + partial(2.0) * (0.05 + voice.spread * 0.1)
+                    }
+                    Instrument::Bell => {
+                        partial(1.0) * 0.6
+                            + partial(2.756) * 0.24 * (-note.age * 2.0).exp()
+                            + partial(4.07) * 0.12 * (-note.age * 3.5).exp()
+                    }
+                    Instrument::Pluck => {
+                        partial(1.0) * 0.6
+                            + partial(2.0) * 0.2 * (-note.age * 5.0).exp()
+                            + partial(3.0) * 0.1 * (-note.age * 8.0).exp()
+                    }
+                };
+                let sample = tone * envelope * note.strength * voice.level / 2.0;
                 let pan =
                     ((voice.pan + note.pan).clamp(-1.0, 1.0) + 1.0) * std::f64::consts::FRAC_PI_4;
                 signal[0] += sample * pan.cos();
                 signal[1] += sample * pan.sin();
-                note.phase = (note.phase + TAU * note.frequency / self.rate) % TAU;
+                note.phase += TAU * note.frequency / self.rate;
                 if playing {
                     note.age += 1.0 / self.rate;
                 }

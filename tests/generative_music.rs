@@ -149,7 +149,10 @@ fn generated_audio_changes_over_time_and_rotation_changes_the_render() {
         .collect();
     let energy =
         |slice: &[f32]| slice.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / slice.len() as f64;
-    assert!(energy(&samples) > 1e-5);
+    assert!(
+        energy(&samples) > 1e-6,
+        "The sparse opening should still be audible"
+    );
     assert!((energy(&samples[8000..16000]) - energy(&samples[32000..40000])).abs() > 1e-6);
     assert!(samples.windows(2).all(|p| (p[1] - p[0]).abs() < 0.2));
     let mut first = Vec::new();

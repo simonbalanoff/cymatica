@@ -8,6 +8,7 @@ pub mod particles;
 pub mod plate;
 pub mod sand;
 pub mod soundscape;
+pub mod world;
 
 use std::fmt::{Display, Formatter};
 
